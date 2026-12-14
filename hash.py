@@ -1,11 +1,11 @@
 #=================================#
 # [ OWNER ]
 #     CREATOR  : Vladislav Khudash
-#     AGE      : 17
+#     AGE      : 18
 #     LOCATION : Ukraine
 #
 # [ PINFO ]
-#     DATE     : 11.07.2026
+#     DATE     : 14.12.2026
 #     PROJECT  : PELDR-HASH
 #     PLATFORM : ANY
 #=================================#
@@ -32,8 +32,8 @@ Usage:
 
 
 
-from sys     import argv  
-from os.path import basename 
+from sys     import argv
+from os.path import basename
 
 
 
@@ -81,26 +81,36 @@ def main():
 
 
     # Emit the hash seed used by loader.h
-    print(f'#define HASH_STR_SEED {k}U\n')
+    print(f'#define HASH_STR_SEED {k}U\n\n')
+
+
+    i = 0
 
     # Generate hash definitions for all required APIs
     for n in (
         b'NtTerminateProcess',
-        b'NtClose',
+        b'NtClose', # 2
+
         b'NtAllocateVirtualMemory',
         b'NtProtectVirtualMemory',
-        b'NtFreeVirtualMemory',
+        b'NtFreeVirtualMemory', # 5
+
         b'NtOpenKey',
-        b'NtEnumerateKey',
+        b'NtEnumerateKey', # 7
+
         b'NtOpenFile',
         b'NtReadFile',
-        b'NtQueryInformationFile',
-        b'NtQueryInformationProcess',
+        b'NtQueryInformationFile', # 10
+
+        b'NtQueryInformationProcess', # 11
+
         b'LdrLoadDll',
         b'LdrGetProcedureAddress',
         b'RtlAddFunctionTable',
     ):
-        print(f'#define HASH_{n.decode():<26} {HashStr(n, k)}U')
+        i += 1
+        print(f'#define HASH_{n.decode():<25} {HashStr(n, k)}U')
+        if i in (2, 5, 7, 10, 11): print()
 
 
     print('\n')
