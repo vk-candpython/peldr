@@ -7,7 +7,8 @@
 */
 
 
-#pragma once
+#ifndef PELDR_X86_64_H
+#define PELDR_X86_64_H
 
 
 /*************************************
@@ -15,10 +16,10 @@
  *************************************/
 
 
-#define USING_DIRECT_SYSCALL   0
-#define USING_ANTI_VM          0
-#define USING_ANTI_DEBUG       0
-#define USING_ERASE_PE_HEADERS 0
+#define USING_DIRECT_SYSCALL   1
+#define USING_ANTI_VM          1
+#define USING_ANTI_DEBUG       1
+#define USING_ERASE_PE_HEADERS 1
 
 
 
@@ -85,29 +86,25 @@
 #define RLE_MAX_RUN 127 // Maximum encoded run length
 #define RLE_FLG_RUN 128 // High-bit marker for run blocks
 
-
 /* UTF-16LE ASCII lower case bit mask */
 #define ASCII_LOWCASE_MASK64 0x0020002000200020ULL
 
 
-#define PAGE_SIZE 0x1000 // Standard memory page size
+#define ALIGN_STACK_SIZE   16     // Stack alignment (ABI)
+#define L1_CACHE_LINE_SIZE 64     // L1 cache line size (on x86_64)
+#define MP_PAGE_SIZE       0x1000 // Standard memory page size
 
 #define MAX_PATH_LEN 1024 // Maximum length of a full file path
 #define MAX_NAME_LEN 128  // Maximum length of a module name
-
 
 /* Current process pseudo-handle */
 #define NT_CUR_PROCESS ((HANDLE)((LONG_PTR)-1))
 
 
-/* Invalid System Service Number */
-#define SSN_INVALID ((DWORD)-1)
-
-
 /* Mask for section memory access permissions
-   (Read, Write, Execute) */
+   (Execute, Read, Write) */
 #define SEC_PROT_MASK \
-    (IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_EXECUTE)
+    (IMAGE_SCN_MEM_EXECUTE|IMAGE_SCN_MEM_READ|IMAGE_SCN_MEM_WRITE)
 
 /* Section protection index
    (bits 29-31 of Characteristics) */
@@ -123,15 +120,20 @@
 /* Base address of structure KUSER_SHARED_DATA */
 #define VA_KUSER_SHARED_DATA 0x7FFE0000ULL
 
-#define VA_KUSER_INTERRUPT_TIME      (VA_KUSER_SHARED_DATA + 0x0008ULL) // KUSER_SHARED_DATA::InterruptTime
-#define VA_KUSER_KD_DEBUGGER_ENABLED (VA_KUSER_SHARED_DATA + 0x02D4ULL) // KUSER_SHARED_DATA::KdDebuggerEnabled
+/* KUSER_SHARED_DATA::InterruptTime */
+#define VA_KUSER_INTERRUPT_TIME \
+    (VA_KUSER_SHARED_DATA + 0x0008ULL)
 
 
 #if (USING_ANTI_DEBUG)
+    /* KUSER_SHARED_DATA::KdDebuggerEnabled */
+    #define VA_KUSER_KD_DEBUGGER_ENABLED \
+        (VA_KUSER_SHARED_DATA + 0x02D4ULL)
+
     /* Enable memory protection trap,
        The first page is reserved as a guard page
        before the mapped image */
-    #define PAGE_GUARD_SIZE PAGE_SIZE
+    #define PAGE_GUARD_SIZE MP_PAGE_SIZE
 
     /* NT Virtual Memory allocation flags */
     #define NT_ALLOC_FLG \
@@ -174,9 +176,14 @@
 #define DEC_FUNC(TYPE) \
     static inline DEC_ATTR(always_inline) TYPE
 
+
+/* Calculate static array element count */
+#define ARRAY_SIZE(arr) \
+    (sizeof((arr)) / sizeof(*(arr)))
+
 /* Stack buffer alignment helper */
 #define DEC_ALIGN_BUF \
-    DEC_ATTR(aligned(sizeof(ULONG_PTR) * 2))
+    DEC_ATTR(aligned(ALIGN_STACK_SIZE))
 
 
 /* Const-qualified pointer helper
@@ -206,17 +213,23 @@
 
 
 
-/* Trap instruction (UD2 on x86_64 — illegal instruction) */
+/* Trap instruction (ud2 on x86_64 — illegal instruction) */
 #define ILLINSTRUCT_() BUILTIN_FUNC(trap)()
 
 /* Inform compiler that this code path is never reached */
 #define UNREACHABLE_() BUILTIN_FUNC(unreachable)()
 
 
+/* Prefetch cache line: rw = 0 (read) / 1 (write);
+                        locality = 0..3 (3 = high) */
+#define PREFETCH_(addr, rw, locality) \
+    BUILTIN_FUNC(prefetch)((const VOID*)(addr), (rw), (locality))
+
+
 /* Branch prediction hints for compiler optimization */
 
-#define UNLIKELY_(x) BUILTIN_FUNC(expect)(!!(x), 0) // Cold path
-#define LIKELY_(x)   BUILTIN_FUNC(expect)(!!(x), 1) // Hot path
+#define UNLIKELY_(x) ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 0L)) // Cold path
+#define LIKELY_(x)   ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 1L)) // Hot path
 
 
 /* Check for NTSTATUS failure */
@@ -278,7 +291,7 @@
 
 /* Convert RVA to typed pointer */
 #define RVA(TYPE, base, addr) \
-    ((TYPE)((PBYTE)(base) + (addr)))
+    ((TYPE)((PBYTE)(base) + (ULONG_PTR)(addr)))
 
 
 /* Extract e_lfanew from DOS header */
@@ -317,10 +330,10 @@
 
 
 /* Get current process PEB pointer */
-#define GET_PEB64_PTR() ({                          \
-    ULONG_PTR pbPtr__;                              \
-    DEC_ASM ("movq %%gs:0x60, %0" : "=r"(pbPtr__)); \
-    pbPtr__;                                        \
+#define GET_PEB64_PTR() ({                              \
+    ULONG_PTR pbPtr__;                                  \
+    DEC_ASM ("movq %%gs:0x60, %0\n\t" : "=r"(pbPtr__)); \
+    pbPtr__;                                            \
 })
 
 
@@ -330,7 +343,7 @@
     const VOID *rmSrc__ = (src);        \
     SIZE_T      rmSz__  = (sz);         \
                                         \
-    DEC_ASM ("rep movsb"                \
+    DEC_ASM ("rep movsb\n\t"            \
         : "+D"(rmDst__), "+S"(rmSrc__), \
           "+c"(rmSz__)                  \
         : : "memory"                    \
@@ -343,7 +356,7 @@
     SIZE_T rsSz__  = (sz);            \
     BYTE   rsVal__ = 0;               \
                                       \
-    DEC_ASM ("rep stosb"              \
+    DEC_ASM ("rep stosb\n\t"          \
         : "+D"(rsDst__), "+c"(rsSz__) \
         : "a"(rsVal__)                \
         : "memory"                    \
@@ -356,7 +369,7 @@
     BYTE rtVal__ = (val);            \
     BYTE rtN__   = (n);              \
                                      \
-    DEC_ASM ("rorb %b1, %b0"         \
+    DEC_ASM ("rorb %b1, %b0\n\t"     \
         : "+q"(rtVal__) : "c"(rtN__) \
         : "cc"                       \
     );                               \
@@ -366,11 +379,47 @@
 
 
 
+/* DLL entry point signature */
+typedef BOOL (WINAPI *DllMain)(
+    HINSTANCE hinstDLL,
+    DWORD     fdwReason,
+    LPVOID    lpvReserved
+);
+
+
+/* Transfer control to loaded executable
+   (MS x64 ABI, never returns) */
+#define JMP_ENTRY_EXE(addr) DEC_ASM (                              \
+    "andq $-16, %%rsp\n\t" /* 1. align rsp to 16                */ \
+    "subq $40,  %%rsp\n\t" /* 2. 32 shadow + 8 => RSP % 16 == 8 */ \
+    "jmpq *%0\n\t"         /* 3. jump to entry point            */ \
+                                                                   \
+    : : "r"((addr))                                                \
+    : "cc"                                                         \
+)
+
+/* Invoke DLL entry point */
+#define CALL_ENTRY_DLL(addr, img) \
+    (((DllMain)(addr))((HINSTANCE)(img), DLL_PROCESS_ATTACH, NULL))
+
+
+#if (USING_ANTI_VM || USING_ANTI_DEBUG)
+/* Misalign ptr on detection (0/1); movaps → #GP */
+#define AVD_CHECK_(ptr, res) do {           \
+    (ptr) += (BOOLEAN)(!!(res));            \
+                                            \
+    DEC_ASM ("movaps %%xmm0, (%0)\n\t"      \
+        : : "r"((ptr)) : "memory", "xmm0"); \
+} while (0)
+#endif /* USING_ANTI_VM, USING_ANTI_DEBUG */
+
+
+
 
 /*******************************
  *     ANTI-VM DEFINITIONS     *
  *******************************/
-
+#if (USING_ANTI_VM)
 
 /* CPUID-based hypervisor detection */
 #define AVM_STAGE_CPUID 1
@@ -380,6 +429,26 @@
 
 /* PCI vendor ID scan via registry enumeration */
 #define AVM_STAGE_PCIVEN 3
+
+
+
+/* Stage: CPUID definitions */
+
+/* Return hypervisor present bit */
+#define CPUID_HYPERVISOR() ({                               \
+    BOOLEAN chHV__;                                         \
+                                                            \
+    DEC_ASM (                                               \
+        "movl $1, %%eax\n\t" /* 1. leaf 1: proc info     */ \
+        "cpuid\n\t"          /* 2. fills EAX/EBX/ECX/EDX */ \
+        "btl $31, %%ecx\n\t" /* 3. CF = ECX.31           */ \
+                                                            \
+        : "=@ccc"(chHV__)                                   \
+        : : "cc", "rax", "rbx", "rcx", "rdx"                \
+    );                                                      \
+                                                            \
+    chHV__;                                                 \
+})
 
 
 
@@ -455,9 +524,9 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
    a PCI vendor ID substring L"VEN_XXXX&" */
 #define PCI_ID_MIN_SZ 18
 
-/* Byte offset to the vendor ID part
-   (skips L"VEN_" = 4 WCHARs = 8 bytes) */
-#define PCI_SIG_OFFSET_SZ 8
+/* WCHAR offset to the vendor ID part
+   (skips L"VEN_" = 4 WCHARs) */
+#define PCI_SIG_OFFSET_CHARS 4
 
 
 /* PCI vendor IDs packed as Little-endian UINT64 (WCHAR) */
@@ -471,13 +540,15 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #define PCI_VENID_HYPER_V   0x0034003100340031ULL // L"1414"
 #define PCI_VENID_PARALLELS 0x0038006200610031ULL // L"1ab8"
 
+#endif /* USING_ANTI_VM */
+
 
 
 
 /**********************************
  *     ANTI-DEBUG DEFINITIONS     *
  **********************************/
-
+#if (USING_ANTI_DEBUG)
 
 /* Pre-API check of the KUSER_SHARED_DATA and PEB */
 #define ADB_STAGE_PREAPI 1
@@ -487,6 +558,8 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 /* Memory protection trap setup for the mapped image */
 #define ADB_STAGE_GUARD 3
+
+#endif /* USING_ANTI_DEBUG */
 
 
 
@@ -501,12 +574,6 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 /* Little-endian UINT64 (WCHAR) for L"ntdl" */
 #define NTDLL_NAME_HASH 0x006C00640074006EULL
-
-
-/* Canonical Nt* stub prolog: 4C 8B D1 B8
-   (mov r10, rcx ; mov eax, imm32)
-   Packed as Little-endian */
-#define NTDLL_SYSCALL_STUB_PROLOG ((UINT32)0xB8D18B4C)
 
 
 
@@ -532,8 +599,10 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #define HASH_NtProtectVirtualMemory    0xD4210E8CU
 #define HASH_NtFreeVirtualMemory       0x80EF4D11U
 
+#if (USING_ANTI_VM)
 #define HASH_NtOpenKey                 0x7F770326U
 #define HASH_NtEnumerateKey            0xCE8F062AU
+#endif /* USING_ANTI_VM */
 
 #define HASH_NtOpenFile                0x77F8F075U
 #define HASH_NtReadFile                0x8ED84F11U
@@ -546,6 +615,9 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #define HASH_RtlAddFunctionTable       0x2BB97A56U
 
 
+
+/* Export-name prefetch lookahead */
+#define NT_PFUNC_PREFETCH_AHEAD 4
 
 /* NTDLL function table for API hashing (SoA) */
 typedef struct {
@@ -590,7 +662,7 @@ typedef struct {
 } MN_PEB, *PMN_PEB;
 
 
-
+#if (USING_ANTI_VM)
 typedef struct {
     LARGE_INTEGER Reserved1; // LastWriteTime
     ULONG         Reserved2; // TitleIndex
@@ -601,6 +673,7 @@ typedef struct {
 typedef enum {
     KeyBasicInformation
 } KEY_INFORMATION_CLASS;
+#endif /* USING_ANTI_VM */
 
 
 
@@ -608,13 +681,6 @@ typedef enum {
 /*************************************
  *     NTDLL FUNCTION PROTOTYPES     *
  *************************************/
-
-
-typedef BOOL (WINAPI *DllMain)(
-    HINSTANCE hinstDLL,
-    DWORD     fdwReason,
-    LPVOID    lpvReserved
-);
 
 
 typedef NTSTATUS (NTAPI *NtTerminateProcess_t)(
@@ -652,6 +718,7 @@ typedef NTSTATUS (NTAPI *NtFreeVirtualMemory_t)(
 );
 
 
+#if (USING_ANTI_VM)
 typedef NTSTATUS (NTAPI *NtOpenKey_t)(
     PHANDLE            KeyHandle,
     ACCESS_MASK        DesiredAccess,
@@ -666,6 +733,7 @@ typedef NTSTATUS (NTAPI *NtEnumerateKey_t)(
     ULONG                 Length,
     PULONG                ResultLength
 );
+#endif /* USING_ANTI_VM */
 
 
 typedef NTSTATUS (NTAPI *NtOpenFile_t)(
@@ -707,8 +775,8 @@ typedef NTSTATUS (NTAPI *NtQueryInformationProcess_t)(
 );
 
 
-/* LdrLoadDll, LdrGetProcedureAddress, RtlAddFunctionTable
-   user-mode NTDLL functions (no SSN / not direct syscall) */
+/* LdrLoadDll, LdrGetProcedureAddress, RtlAddFunctionTable:
+   user-mode ntdll routines (no SSN / not direct syscall) */
 
 typedef NTSTATUS (NTAPI *LdrLoadDll_t)(
     PCWSTR           DllPath,
@@ -733,10 +801,21 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
 
 
 
-/****************************************
- *     x64 SYSTEM CALL DECLARATIONS     *
- ****************************************/
+/************************************
+ *     SYSTEM CALL DECLARATIONS     *
+ ************************************/
 #if (USING_DIRECT_SYSCALL)
+
+/* ========== CONSTANTS ========== */
+
+/* Invalid System Service Number */
+#define SSN_INVALID ((DWORD)-1)
+
+/* Canonical Nt* stub prolog: 4C 8B D1 B8
+   (mov r10, rcx ; mov eax, imm32)
+   Packed as Little-endian */
+#define NTDLL_SYSCALL_STUB_PROLOG ((UINT32)0xB8D18B4C)
+
 
 /* ========== HELPERS ========== */
 
@@ -774,14 +853,14 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
 
 /* ========== ENTRY POINTS ========== */
 
-#define ENTRY_SYSCALL64_REG_(num, sz, tmpl, ...) \
+#define ENTRY_SYSCALL64_REG_(num, stk_sz, stk_tmpl, ...) \
     SYSCALL64_STUB_(num, "", "", ##__VA_ARGS__)
 
-#define ENTRY_SYSCALL64_STK_(num, sz, tmpl, ...) \
-    SYSCALL64_STUB_(num,                         \
-        "subq $"#sz", %%rsp\n\t"                 \
-        tmpl,                                    \
-        "addq $"#sz", %%rsp\n\t",                \
+#define ENTRY_SYSCALL64_STK_(num, stk_sz, stk_tmpl, ...) \
+    SYSCALL64_STUB_(num,                                 \
+        "subq $"#stk_sz", %%rsp\n\t"                     \
+        stk_tmpl,                                        \
+        "addq $"#stk_sz", %%rsp\n\t",                    \
     ##__VA_ARGS__)
 
 
@@ -911,3 +990,6 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
 )(num, ##__VA_ARGS__)
 
 #endif /* USING_DIRECT_SYSCALL */
+
+
+#endif /* PELDR_X86_64_H */
