@@ -16,10 +16,10 @@
  *************************************/
 
 
-#define USING_DIRECT_SYSCALL   1
-#define USING_ANTI_VM          1
-#define USING_ANTI_DEBUG       1
-#define USING_ERASE_PE_HEADERS 1
+#define USING_DIRECT_SYSCALL/*===>*/0
+#define USING_ANTI_VM/*==========>*/0
+#define USING_ANTI_DEBUG/*=======>*/0
+#define USING_ERASE_PE_HEADERS/*=>*/0
 
 
 
@@ -29,7 +29,7 @@
  ************************************/
 
 
-/* Compiler: MinGW-w64 only, C only */
+/* Compiler: MinGW-w64 only, C only. */
 
 #if (!defined(__MINGW64__))
     #error "peldr: MinGW-w64 compiler is required."
@@ -40,7 +40,7 @@
 #endif
 
 
-/* Language: C11+, GNU extensions */
+/* Language: C11+, GNU extensions. */
 
 #if (!defined(__STDC_VERSION__) || (__STDC_VERSION__ < 201112L))
     #error "peldr: C11 or higher is required (-std=gnu11)."
@@ -51,7 +51,7 @@
 #endif
 
 
-/* Target: x86_64 Windows, little-endian */
+/* Target: x86_64 Windows, little-endian. */
 
 #if (!defined(__x86_64__) || !defined(_WIN64))
     #error "peldr: x86_64 Windows is required."
@@ -89,10 +89,14 @@
 /* UTF-16LE ASCII lower case bit mask */
 #define ASCII_LOWCASE_MASK64 0x0020002000200020ULL
 
+/* Keep lower 48 bits for x64 GS security cookie
+   (upper 16 bits must stay zero) */
+#define GS_COOKIE_MASK64 0x0000FFFFFFFFFFFFULL
+
 
 #define ALIGN_STACK_SIZE   16     // Stack alignment (ABI)
 #define L1_CACHE_LINE_SIZE 64     // L1 cache line size (on x86_64)
-#define MP_PAGE_SIZE       0x1000 // Standard memory page size
+#define MEM_PAGE_SIZE      0x1000 // Standard memory page size
 
 #define MAX_PATH_LEN 1024 // Maximum length of a full file path
 #define MAX_NAME_LEN 128  // Maximum length of a module name
@@ -133,7 +137,7 @@
     /* Enable memory protection trap,
        The first page is reserved as a guard page
        before the mapped image */
-    #define PAGE_GUARD_SIZE MP_PAGE_SIZE
+    #define PAGE_GUARD_SIZE MEM_PAGE_SIZE
 
     /* NT Virtual Memory allocation flags */
     #define NT_ALLOC_FLG \
@@ -164,8 +168,8 @@
     __builtin_##name
 
 /* Compile-time assertion */
-#define ASSERT_(expr, msg) \
-    _Static_assert(expr, msg)
+#define ASSERT_(expr, str8) \
+    _Static_assert(expr, str8)
 
 
 /* Assembly block shorthand */
@@ -179,7 +183,7 @@
 
 /* Calculate static array element count */
 #define ARRAY_SIZE(arr) \
-    (sizeof((arr)) / sizeof(*(arr)))
+    (sizeof(arr) / sizeof(*(arr)))
 
 /* Stack buffer alignment helper */
 #define DEC_ALIGN_BUF \
@@ -201,8 +205,8 @@
 /* Safe integer minimum and maximum value helpers */
 
 #define INTEGER_CMP_(sign, a, b) ({    \
-    typeof((a)) ivA__ = (a);           \
-    typeof((b)) ivB__ = (b);           \
+    typeof(a) ivA__ = (a);             \
+    typeof(b) ivB__ = (b);             \
                                        \
     (ivA__ sign ivB__)? ivA__ : ivB__; \
 })
@@ -212,9 +216,6 @@
 #define MAX(a, b) INTEGER_CMP_(>, a, b)
 
 
-
-/* Trap instruction (ud2 on x86_64 — illegal instruction) */
-#define ILLINSTRUCT_() BUILTIN_FUNC(trap)()
 
 /* Inform compiler that this code path is never reached */
 #define UNREACHABLE_() BUILTIN_FUNC(unreachable)()
@@ -239,18 +240,18 @@
 
 /* Optimized branch control macros */
 
-#define IF_LIKE(expr)     if (LIKELY_(expr))
-#define IF_UNLIKE(expr)   if (UNLIKELY_(expr))
-#define IF_NTFAIL(status) if (NT_FAIL(status))
+#define IF_LIKE(expr)   if (LIKELY_(expr))
+#define IF_UNLIKE(expr) if (UNLIKELY_(expr))
+#define IF_NTFAIL(res)  if (NT_FAIL(res))
 
 
 /* Optimized loop control macros */
 
-#define WHILE_LIKE(expr) \
-    while (LIKELY_(expr))
+#define WHILE_LIKE(cond) \
+    while (LIKELY_(cond))
 
 #define FOR_LIKE(init, cond, post) \
-    for (init; LIKELY_(cond); post)
+    for (init;  LIKELY_(cond);  post)
 
 
 
@@ -274,12 +275,12 @@
 
 /* Convert null-terminated ASCII/BYTE string
    to UTF-16LE WCHAR string */
-#define CONVERT_BYTE_TO_WCHAR(dst, src) do {                \
-    PWCHAR      bwDst__ = (dst);                            \
-    const BYTE *bwSrc__ = (src);                            \
-                                                            \
-    WHILE_LIKE (*bwSrc__) *bwDst__++ = (WCHAR)(*bwSrc__++); \
-    *bwDst__ = L'\0';                                       \
+#define CONVERT_BYTE_TO_WCHAR(dst, src) do { \
+    PWCHAR      bwDst__ = (dst);             \
+    const BYTE *bwSrc__ = (src);             \
+                                             \
+    do { *bwDst__++ = (WCHAR)*bwSrc__;       \
+    } WHILE_LIKE (*bwSrc__++);               \
 } while (0)
 
 
@@ -301,7 +302,7 @@
 
 /* Number of relocation entries in a block */
 #define RELOC_ENTRY_COUNT(rel) \
-    (((rel)->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(WORD))
+    (((rel)->SizeOfBlock - sizeof(*(rel))) / sizeof(WORD))
 
 /* True if relocation entry requests
    64-bit absolute fixup */
@@ -311,6 +312,12 @@
 /* Get intra‑page offset from relocation entry */
 #define RELOC_BLOCK_OFFSET(entry) \
     ((entry) & 0x0FFF)
+
+
+/* Compute x64 GS security cookie seed */
+#define GS_INIT_COOKIE64(img)                                           \
+    (((ULONGLONG)(img) ^ *(volatile ULONGLONG*)VA_KUSER_INTERRUPT_TIME) \
+    & GS_COOKIE_MASK64)
 
 
 /* Extracts PE section protection index
@@ -386,30 +393,19 @@ typedef BOOL (WINAPI *DllMain)(
     LPVOID    lpvReserved
 );
 
-
-/* Transfer control to loaded executable
-   (MS x64 ABI, never returns) */
-#define JMP_ENTRY_EXE(addr) DEC_ASM (                              \
-    "andq $-16, %%rsp\n\t" /* 1. align rsp to 16                */ \
-    "subq $40,  %%rsp\n\t" /* 2. 32 shadow + 8 => RSP % 16 == 8 */ \
-    "jmpq *%0\n\t"         /* 3. jump to entry point            */ \
-                                                                   \
-    : : "r"((addr))                                                \
-    : "cc"                                                         \
-)
-
 /* Invoke DLL entry point */
 #define CALL_ENTRY_DLL(addr, img) \
     (((DllMain)(addr))((HINSTANCE)(img), DLL_PROCESS_ATTACH, NULL))
 
 
 #if (USING_ANTI_VM || USING_ANTI_DEBUG)
-/* Misalign ptr on detection (0/1); movaps → #GP */
-#define AVD_CHECK_(ptr, res) do {           \
-    (ptr) += (BOOLEAN)(!!(res));            \
-                                            \
-    DEC_ASM ("movaps %%xmm0, (%0)\n\t"      \
-        : : "r"((ptr)) : "memory", "xmm0"); \
+/* Non-aligned pointer upon detection.
+   Shifts ptr by (0/1); 1 => #GP on movaps */
+#define AVD_CHECK_(ptr, res) do {      \
+    (ptr) += (BOOLEAN)(!!(res));       \
+                                       \
+    DEC_ASM ("movaps %%xmm0, (%0)\n\t" \
+        : : "r"(ptr) : "memory");      \
 } while (0)
 #endif /* USING_ANTI_VM, USING_ANTI_DEBUG */
 
@@ -436,18 +432,18 @@ typedef BOOL (WINAPI *DllMain)(
 
 /* Return hypervisor present bit */
 #define CPUID_HYPERVISOR() ({                               \
-    BOOLEAN chHV__;                                         \
+    BOOLEAN cpHV__;                                         \
                                                             \
     DEC_ASM (                                               \
         "movl $1, %%eax\n\t" /* 1. leaf 1: proc info     */ \
         "cpuid\n\t"          /* 2. fills EAX/EBX/ECX/EDX */ \
         "btl $31, %%ecx\n\t" /* 3. CF = ECX.31           */ \
                                                             \
-        : "=@ccc"(chHV__)                                   \
+        : "=@ccc"(cpHV__)                                   \
         : : "cc", "rax", "rbx", "rcx", "rdx"                \
     );                                                      \
                                                             \
-    chHV__;                                                 \
+    cpHV__;                                                 \
 })
 
 
@@ -647,18 +643,12 @@ typedef struct {
 
 
 typedef struct {
-    ULONG Reserved1[3]; // MaximumLength, Length, Flags
-    ULONG DebugFlags;
-} MN_RTL_USER_PROCESS_PARAMETERS, *PMN_RTL_USER_PROCESS_PARAMETERS;
-
-typedef struct {
-    BOOLEAN                         Reserved1[2]; // InheritedAddressSpace, ReadImageFileExecOptions
-    BOOLEAN                         BeingDebugged;
-    BOOLEAN                         Reserved2;    // BitField
-    HANDLE                          Reserved3;    // Mutant
-    PVOID                           ImageBaseAddress;
-    PPEB_LDR_DATA                   Ldr;
-    PMN_RTL_USER_PROCESS_PARAMETERS ProcessParameters;
+    BOOLEAN       Reserved1[2]; // InheritedAddressSpace, ReadImageFileExecOptions
+    BOOLEAN       BeingDebugged;
+    BOOLEAN       Reserved2;    // BitField
+    HANDLE        Reserved3;    // Mutant
+    PVOID         ImageBaseAddress;
+    PPEB_LDR_DATA Ldr;
 } MN_PEB, *PMN_PEB;
 
 
@@ -813,7 +803,7 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
 
 /* Canonical Nt* stub prolog: 4C 8B D1 B8
    (mov r10, rcx ; mov eax, imm32)
-   Packed as Little-endian */
+   Packed as Little-endian (only x86_64 Windows ntdll) */
 #define NTDLL_SYSCALL_STUB_PROLOG ((UINT32)0xB8D18B4C)
 
 
