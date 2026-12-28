@@ -86,12 +86,11 @@
 #define RLE_MAX_RUN 127 // Maximum encoded run length
 #define RLE_FLG_RUN 128 // High-bit marker for run blocks
 
-/* UTF-16LE ASCII lower case bit mask */
-#define ASCII_LOWCASE_MASK64 0x0020002000200020ULL
+#define FNV_1A_SEED32  0x811C9DC5U // Base seed for streaming checksum
+#define FNV_1A_PRIME32 0x01000193U // Prime multiplier
 
-/* Keep lower 48 bits for x64 GS security cookie
-   (upper 16 bits must stay zero) */
-#define GS_COOKIE_MASK64 0x0000FFFFFFFFFFFFULL
+/* UTF-16LE ASCII lower case bit mask */
+#define ASCII16_LOWCASE_MASK64 0x0020002000200020ULL
 
 
 #define ALIGN_STACK_SIZE   16     // Stack alignment (ABI)
@@ -101,8 +100,8 @@
 #define MAX_PATH_LEN 1024 // Maximum length of a full file path
 #define MAX_NAME_LEN 128  // Maximum length of a module name
 
-/* Current process pseudo-handle */
-#define NT_CUR_PROCESS ((HANDLE)((LONG_PTR)-1))
+#define NT_CUR_THREAD  ((HANDLE)-2LL) // Current thread pseudo-handle
+#define NT_CUR_PROCESS ((HANDLE)-1LL) // Current process pseudo-handle
 
 
 /* Mask for section memory access permissions
@@ -121,19 +120,7 @@
 #define SEC_PROT_RWX  7
 
 
-/* Base address of structure KUSER_SHARED_DATA */
-#define VA_KUSER_SHARED_DATA 0x7FFE0000ULL
-
-/* KUSER_SHARED_DATA::InterruptTime */
-#define VA_KUSER_INTERRUPT_TIME \
-    (VA_KUSER_SHARED_DATA + 0x0008ULL)
-
-
 #if (USING_ANTI_DEBUG)
-    /* KUSER_SHARED_DATA::KdDebuggerEnabled */
-    #define VA_KUSER_KD_DEBUGGER_ENABLED \
-        (VA_KUSER_SHARED_DATA + 0x02D4ULL)
-
     /* Enable memory protection trap,
        The first page is reserved as a guard page
        before the mapped image */
@@ -229,8 +216,8 @@
 
 /* Branch prediction hints for compiler optimization */
 
-#define UNLIKELY_(x) ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 0L)) // Cold path
-#define LIKELY_(x)   ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 1L)) // Hot path
+#define UNLIKELY_(x) ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 0)) // Cold path
+#define LIKELY_(x)   ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 1)) // Hot path
 
 
 /* Check for NTSTATUS failure */
@@ -240,9 +227,9 @@
 
 /* Optimized branch control macros */
 
-#define IF_LIKE(expr)   if (LIKELY_(expr))
-#define IF_UNLIKE(expr) if (UNLIKELY_(expr))
-#define IF_NTFAIL(res)  if (NT_FAIL(res))
+#define IF_LIKE(expr)     if (LIKELY_(expr))
+#define IF_UNLIKE(expr)   if (UNLIKELY_(expr))
+#define IF_NTFAIL(status) if (NT_FAIL(status))
 
 
 /* Optimized loop control macros */
@@ -268,9 +255,21 @@
 
 
 
-/******************************
- *     PE-IMAGE UTILITIES     *
- ******************************/
+/*********************
+ *     UTILITIES     *
+ *********************/
+
+
+/* Case‑folding mask for a single character */
+#define CHAR_CASEFOLD_MASK8(chr) \
+    (((BYTE)((chr) - 'A') <= (BYTE)('Z' - 'A')) << 5)
+
+
+/* Streaming 32-bit checksum step */
+#define FNV_1A_STEP32(hsh, val) do { \
+    (hsh) ^= (UINT32)(val);          \
+    (hsh) *= FNV_1A_PRIME32;         \
+} while (0)
 
 
 /* Convert null-terminated ASCII/BYTE string
@@ -282,11 +281,6 @@
     do { *bwDst__++ = (WCHAR)*bwSrc__;       \
     } WHILE_LIKE (*bwSrc__++);               \
 } while (0)
-
-
-/* Case‑folding mask for a single character */
-#define CHAR_CASEFOLD_MASK8(chr) \
-    (((BYTE)((chr) - 'A') <= (BYTE)('Z' - 'A')) << 5)
 
 
 
@@ -306,18 +300,12 @@
 
 /* True if relocation entry requests
    64-bit absolute fixup */
-#define RELOC_IS_DIR64(entry) \
-    (((entry) >> 12) == IMAGE_REL_BASED_DIR64)
+#define RELOC_IS_DIR64(ent) \
+    (((ent) >> 12) == IMAGE_REL_BASED_DIR64)
 
 /* Get intra‑page offset from relocation entry */
-#define RELOC_BLOCK_OFFSET(entry) \
-    ((entry) & 0x0FFF)
-
-
-/* Compute x64 GS security cookie seed */
-#define GS_INIT_COOKIE64(img)                                           \
-    (((ULONGLONG)(img) ^ *(volatile ULONGLONG*)VA_KUSER_INTERRUPT_TIME) \
-    & GS_COOKIE_MASK64)
+#define RELOC_BLOCK_OFFSET(ent) \
+    ((ent) & 0x0FFF)
 
 
 /* Extracts PE section protection index
@@ -408,6 +396,16 @@ typedef BOOL (WINAPI *DllMain)(
         : : "r"(ptr) : "memory");      \
 } while (0)
 #endif /* USING_ANTI_VM, USING_ANTI_DEBUG */
+
+
+#if (USING_ERASE_PE_HEADERS)
+#define ERASE_PE_HEADER(base) do {                                 \
+    CONST_PTR(IMAGE_NT_HEADERS64) erHdpe__ =                       \
+        RVA(PIMAGE_NT_HEADERS64, base, DOS_LFANEW(base));          \
+                                                                   \
+    REP_STOSB_ZEROS(base, erHdpe__->OptionalHeader.SizeOfHeaders); \
+} while (0)
+#endif /* USING_ERASE_PE_HEADERS */
 
 
 
@@ -546,7 +544,7 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
  **********************************/
 #if (USING_ANTI_DEBUG)
 
-/* Pre-API check of the KUSER_SHARED_DATA and PEB */
+/* Pre-API check of the PEB */
 #define ADB_STAGE_PREAPI 1
 
 /* Verification via Native API */
@@ -585,10 +583,10 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 */
 
 
-#define HASH_STR_SEED 1993U
+#define HASH_STR_SEED32 1993U
 
 
-#define HASH_NtTerminateProcess        0x596F6B0DU
+#define HASH_NtTerminateThread         0x5B727A7CU
 #define HASH_NtClose                   0x98FDEA49U
 
 #define HASH_NtAllocateVirtualMemory   0x34F08840U
@@ -606,9 +604,9 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 #define HASH_NtQueryInformationProcess 0x4AAEEB8CU
 
+#define HASH_RtlAddFunctionTable       0x2BB97A56U
 #define HASH_LdrLoadDll                0x2140CC9DU
 #define HASH_LdrGetProcedureAddress    0xD39545C6U
-#define HASH_RtlAddFunctionTable       0x2BB97A56U
 
 
 
@@ -617,9 +615,9 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 /* NTDLL function table for API hashing (SoA) */
 typedef struct {
-    const BYTE       Size;
-    CONST_PTR(DWORD) Hash;
-    PVOID *const    *Func;
+    const BYTE        Size;
+    CONST_PTR(UINT32) Hash;
+    PVOID *const     *Func;
 } NT_PFUNC_TABLE;
 
 
@@ -631,8 +629,15 @@ typedef struct {
 
 
 typedef struct {
-    LIST_ENTRY     Reserved1; // InLoadOrderLinks
-    LIST_ENTRY     InMemoryOrderLinks;
+    ULONG      Reserved1; // Length
+    BOOLEAN    Reserved2; // Initialized
+    HANDLE     Reserved3; // SsHandle
+    LIST_ENTRY InLoadOrderModuleList;
+} MN_PEB_LDR_DATA, *PMN_PEB_LDR_DATA;
+
+typedef struct {
+    LIST_ENTRY     InLoadOrderLinks;
+    LIST_ENTRY     Reserved1; // InMemoryOrderLinks
     LIST_ENTRY     Reserved2; // InInitializationOrderLinks
     PVOID          DllBase;
     PVOID          EntryPoint;
@@ -643,12 +648,12 @@ typedef struct {
 
 
 typedef struct {
-    BOOLEAN       Reserved1[2]; // InheritedAddressSpace, ReadImageFileExecOptions
-    BOOLEAN       BeingDebugged;
-    BOOLEAN       Reserved2;    // BitField
-    HANDLE        Reserved3;    // Mutant
-    PVOID         ImageBaseAddress;
-    PPEB_LDR_DATA Ldr;
+    BOOLEAN          Reserved1[2]; // InheritedAddressSpace, ReadImageFileExecOptions
+    BOOLEAN          BeingDebugged;
+    BOOLEAN          Reserved2;    // BitField
+    HANDLE           Reserved3;    // Mutant
+    PVOID            ImageBaseAddress;
+    PMN_PEB_LDR_DATA Ldr;
 } MN_PEB, *PMN_PEB;
 
 
@@ -658,11 +663,11 @@ typedef struct {
     ULONG         Reserved2; // TitleIndex
     ULONG         NameLength;
     WCHAR         Name[1];
-} KEY_BASIC_INFORMATION, *PKEY_BASIC_INFORMATION;
+} MN_KEY_BASIC_INFORMATION, *PMN_KEY_BASIC_INFORMATION;
 
 typedef enum {
     KeyBasicInformation
-} KEY_INFORMATION_CLASS;
+} MN_KEY_INFORMATION_CLASS;
 #endif /* USING_ANTI_VM */
 
 
@@ -673,8 +678,8 @@ typedef enum {
  *************************************/
 
 
-typedef NTSTATUS (NTAPI *NtTerminateProcess_t)(
-    HANDLE   ProcessHandle,
+typedef NTSTATUS (NTAPI *NtTerminateThread_t)(
+    HANDLE   ThreadHandle,
     NTSTATUS ExitStatus
 );
 
@@ -716,12 +721,12 @@ typedef NTSTATUS (NTAPI *NtOpenKey_t)(
 );
 
 typedef NTSTATUS (NTAPI *NtEnumerateKey_t)(
-    HANDLE                KeyHandle,
-    ULONG                 Index,
-    KEY_INFORMATION_CLASS KeyInformationClass,
-    PVOID                 KeyInformation,
-    ULONG                 Length,
-    PULONG                ResultLength
+    HANDLE                   KeyHandle,
+    ULONG                    Index,
+    MN_KEY_INFORMATION_CLASS KeyInformationClass,
+    PVOID                    KeyInformation,
+    ULONG                    Length,
+    PULONG                   ResultLength
 );
 #endif /* USING_ANTI_VM */
 
@@ -765,8 +770,14 @@ typedef NTSTATUS (NTAPI *NtQueryInformationProcess_t)(
 );
 
 
-/* LdrLoadDll, LdrGetProcedureAddress, RtlAddFunctionTable:
+/* RtlAddFunctionTable, LdrLoadDll, LdrGetProcedureAddress:
    user-mode ntdll routines (no SSN / not direct syscall) */
+
+typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
+    PRUNTIME_FUNCTION FunctionTable,
+    ULONG             EntryCount,
+    ULONG64           BaseAddress
+);
 
 typedef NTSTATUS (NTAPI *LdrLoadDll_t)(
     PCWSTR           DllPath,
@@ -780,12 +791,6 @@ typedef NTSTATUS (NTAPI *LdrGetProcedureAddress_t)(
     PCANSI_STRING ProcedureName,
     ULONG         ProcedureNumber,
     PVOID        *ProcedureAddress
-);
-
-typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
-    PRUNTIME_FUNCTION FunctionTable,
-    ULONG             EntryCount,
-    ULONG64           BaseAddress
 );
 
 
@@ -961,7 +966,8 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
 
 /* ========== DISPATCHER ========== */
 
-#define SYSCALL64_ARGS_SELECTOR_(_0, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, N, ...) N
+#define SYSCALL64_ARGS_SELECTOR_(_0, _1, _2, _3, _4, _5, \
+                                 _6, _7, _8, _9, _10, N, ...) N
 
 #define SYSCALL64_ARGS_LIMIT_(...) \
     ASSERT_(0, "The number of syscall arguments exceeded the permitted limit.")
