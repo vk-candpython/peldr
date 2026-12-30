@@ -16,10 +16,10 @@
  *************************************/
 
 
-#define USING_DIRECT_SYSCALL/*===>*/0
-#define USING_ANTI_VM/*==========>*/0
-#define USING_ANTI_DEBUG/*=======>*/0
-#define USING_ERASE_PE_HEADERS/*=>*/0
+#define USING_DIRECT_SYSCALL/*===>*/1
+#define USING_ANTI_VM/*==========>*/1
+#define USING_ANTI_DEBUG/*=======>*/1
+#define USING_ERASE_PE_HEADERS/*=>*/1
 
 
 
@@ -75,13 +75,21 @@
 
 
 
-/*********************************
- *     CONSTANT-DECLARATIONS     *
- *********************************/
+/******************************
+ *     BASIC-DECLARATIONS     *
+ ******************************/
 
 
-#define DAT_KEY_SZ sizeof(BYTE)   // Size of key size field (BYTE)
-#define DAT_LEN_SZ sizeof(UINT32) // Size of length fields (UINT32)
+typedef struct {
+    UINT64 Magic;
+    UINT32 OverlaySize;
+    UINT32 Checksum;
+    UINT32 PayloadSize;
+    UINT32 KeySize;
+} PELDR_OVERLAY_HEADER;
+
+#define PELDR_OVERLAY_MAGIC 0x0072646C00657000ULL // "\0pe\0ldr\0" (LE)
+
 
 #define RLE_MAX_RUN 127 // Maximum encoded run length
 #define RLE_FLG_RUN 128 // High-bit marker for run blocks
@@ -100,8 +108,8 @@
 #define MAX_PATH_LEN 1024 // Maximum length of a full file path
 #define MAX_NAME_LEN 128  // Maximum length of a module name
 
-#define NT_CUR_THREAD  ((HANDLE)-2LL) // Current thread pseudo-handle
-#define NT_CUR_PROCESS ((HANDLE)-1LL) // Current process pseudo-handle
+#define NT_CUR_THREAD  ((HANDLE)((LONG_PTR)-2)) // Current thread pseudo-handle
+#define NT_CUR_PROCESS ((HANDLE)((LONG_PTR)-1)) // Current process pseudo-handle
 
 
 /* Mask for section memory access permissions
@@ -164,8 +172,8 @@
     asm volatile
 
 /* Function declaration helper */
-#define DEC_FUNC(TYPE) \
-    static inline DEC_ATTR(always_inline) TYPE
+#define DEC_FUNC(type) \
+    static inline DEC_ATTR(always_inline) type
 
 
 /* Calculate static array element count */
@@ -179,13 +187,13 @@
 
 /* Const-qualified pointer helper
    (const data and const pointer) */
-#define CONST_PTR(TYPE) \
-    const TYPE *const
+#define CONST_PTR(type) \
+    const type *const
 
 /* Restrict-qualified pointer helper
    (guarantees no memory aliasing) */
-#define RESTR_PTR(TYPE) \
-    TYPE *restrict
+#define RESTR_PTR(type) \
+    type *restrict
 
 
 
@@ -285,8 +293,8 @@
 
 
 /* Convert RVA to typed pointer */
-#define RVA(TYPE, base, addr) \
-    ((TYPE)((PBYTE)(base) + (ULONG_PTR)(addr)))
+#define RVA(type, base, addr) \
+    ((type)((PBYTE)(base) + (ULONG_PTR)(addr)))
 
 
 /* Extract e_lfanew from DOS header */
@@ -315,12 +323,12 @@
 
 
 /* Check if base relocations are stripped from the PE image */
-#define IMAGE_NO_RELOC(hdFl) \
-    (!!((hdFl)->Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
+#define IMAGE_NO_RELOC(hdrFl) \
+    (!!((hdrFl)->Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
 
 /* Check if the PE image is a DLL */
-#define IMAGE_IS_DLL(hdFl) \
-    (!!((hdFl)->Characteristics & IMAGE_FILE_DLL))
+#define IMAGE_IS_DLL(hdrFl) \
+    (!!((hdrFl)->Characteristics & IMAGE_FILE_DLL))
 
 
 
@@ -375,7 +383,7 @@
 
 
 /* DLL entry point signature */
-typedef BOOL (WINAPI *DllMain)(
+typedef BOOL (WINAPI *DllMain_t)(
     HINSTANCE hinstDLL,
     DWORD     fdwReason,
     LPVOID    lpvReserved
@@ -383,7 +391,7 @@ typedef BOOL (WINAPI *DllMain)(
 
 /* Invoke DLL entry point */
 #define CALL_ENTRY_DLL(addr, img) \
-    (((DllMain)(addr))((HINSTANCE)(img), DLL_PROCESS_ATTACH, NULL))
+    (((DllMain_t)(addr))((HINSTANCE)(img), DLL_PROCESS_ATTACH, NULL))
 
 
 #if (USING_ANTI_VM || USING_ANTI_DEBUG)
@@ -398,16 +406,6 @@ typedef BOOL (WINAPI *DllMain)(
 #endif /* USING_ANTI_VM, USING_ANTI_DEBUG */
 
 
-#if (USING_ERASE_PE_HEADERS)
-#define ERASE_PE_HEADER(base) do {                                 \
-    CONST_PTR(IMAGE_NT_HEADERS64) erHdpe__ =                       \
-        RVA(PIMAGE_NT_HEADERS64, base, DOS_LFANEW(base));          \
-                                                                   \
-    REP_STOSB_ZEROS(base, erHdpe__->OptionalHeader.SizeOfHeaders); \
-} while (0)
-#endif /* USING_ERASE_PE_HEADERS */
-
-
 
 
 /*******************************
@@ -418,11 +416,8 @@ typedef BOOL (WINAPI *DllMain)(
 /* CPUID-based hypervisor detection */
 #define AVM_STAGE_CPUID 1
 
-/* ACPI vendor OEM scan via registry enumeration */
-#define AVM_STAGE_ACPIOEM 2
-
 /* PCI vendor ID scan via registry enumeration */
-#define AVM_STAGE_PCIVEN 3
+#define AVM_STAGE_PCIVEN 2
 
 
 
@@ -443,47 +438,6 @@ typedef BOOL (WINAPI *DllMain)(
                                                             \
     cpHV__;                                                 \
 })
-
-
-
-/* Stage: ACPIOEM definitions */
-
-/* Stack initializer for ACPI table DSDT registry path,
-   Packed as Little-endian UINT64 (WCHAR):
-L"\\Registry\\Machine\\HARDWARE\\ACPI\\DSDT" */
-#define ACPI_INIT_REG_PATH(pBuf) do {                    \
-    volatile UINT64 *raPtr__ = (PUINT64)(pBuf);          \
-                                                         \
-    *raPtr__++ = 0x006700650052005CULL; /* \  R  e  g */ \
-    *raPtr__++ = 0x0072007400730069ULL; /* i  s  t  r */ \
-    *raPtr__++ = 0x0061004D005C0079ULL; /* y  \  M  a */ \
-    *raPtr__++ = 0x006E006900680063ULL; /* c  h  i  n */ \
-    *raPtr__++ = 0x00410048005C0065ULL; /* e  \  H  A */ \
-    *raPtr__++ = 0x0041005700440052ULL; /* R  D  W  A */ \
-    *raPtr__++ = 0x0041005C00450052ULL; /* R  E  \  A */ \
-    *raPtr__++ = 0x005C004900500043ULL; /* C  P  I  \ */ \
-    *raPtr__++ = 0x0054004400530044ULL; /* D  S  D  T */ \
-    *raPtr__   = 0x0000000000000000ULL; /* \0   ...   */ \
-} while (0)
-
-#define ACPI_REG_PATH_LEN       40 // Length including null-terminator (WCHARs)
-#define ACPI_REG_CHARS_PATH_LEN 36 // Length excluding null-terminator (WCHARs)
-
-
-/* Minimum byte size of a ACPI OEM */
-#define ACPI_ID_MIN_SZ sizeof(UINT64)
-
-
-/* ACPI OEMs packed as Little-endian UINT64 (WCHAR) */
-
-#define ACPI_OEM_VBOX      0x0078006F00620076ULL // "vbox"
-#define ACPI_OEM_VMWARE    0x00610077006D0076ULL // "vmwa" ("VMWARE")
-#define ACPI_OEM_QEMU      0x0075006D00650071ULL // "qemu"
-#define ACPI_OEM_BOCHS     0x00680063006F0062ULL // "boch" ("BOCHS")
-#define ACPI_OEM_PTLTD     0x0074006C00740070ULL // "ptlt" ("PTLTD")
-#define ACPI_OEM_BHYVE     0x0076007900680062ULL // "bhyv" ("BHYVE")
-#define ACPI_OEM_VRTUAL    0x0075007400720076ULL // "vrtu" ("VRTUAL")
-#define ACPI_OEM_PRLS      0x0073006C00720070ULL // "prls"
 
 
 
@@ -525,14 +479,21 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 /* PCI vendor IDs packed as Little-endian UINT64 (WCHAR) */
 
-#define PCI_VENID_VBOX      0x0065006500300038ULL // L"80ee"
-#define PCI_VENID_VMWARE    0x0064006100350031ULL // L"15ad"
-#define PCI_VENID_QEMU      0x0034006600610031ULL // L"1af4"
-#define PCI_VENID_QEMU_BRG  0x0036003300620031ULL // L"1b36"
-#define PCI_VENID_QEMU_VGA  0x0034003300320031ULL // L"1234"
-#define PCI_VENID_XEN       0x0033003500380035ULL // L"5853"
-#define PCI_VENID_HYPER_V   0x0034003100340031ULL // L"1414"
-#define PCI_VENID_PARALLELS 0x0038006200610031ULL // L"1ab8"
+/* Desktop / local hypervisors */
+
+#define PCI_VENID_VBOX      0x0065006500300038ULL // L"80ee" Oracle Corporation (VirtualBox)
+#define PCI_VENID_VMWARE    0x0064006100350031ULL // L"15ad" VMware, Inc.
+#define PCI_VENID_PARALLELS 0x0038006200610031ULL // L"1ab8" Parallels International GmbH
+
+/* KVM / QEMU stack */
+
+#define PCI_VENID_QEMU      0x0034006600610031ULL // L"1af4" Red Hat (QEMU VirtIO)
+#define PCI_VENID_QEMU_BRG  0x0036003300620031ULL // L"1b36" Red Hat (QEMU PCI Bridge)
+
+/* Server / cloud hypervisors */
+
+#define PCI_VENID_HYPER_V   0x0034003100340031ULL // L"1414" Microsoft Corporation (Hyper-V)
+#define PCI_VENID_XEN       0x0033003500380035ULL // L"5853" XenSource, Inc.
 
 #endif /* USING_ANTI_VM */
 
@@ -815,8 +776,8 @@ typedef NTSTATUS (NTAPI *LdrGetProcedureAddress_t)(
 /* ========== HELPERS ========== */
 
 /* Pin variable to a specific register */
-#define REG_VAR_(TYPE, reg, val) \
-    register TYPE reg asm(#reg) = (TYPE)(val)
+#define REG_VAR_(type, reg, val) \
+    register type reg asm(#reg) = (type)(val)
 
 /* Materialize stack argument as pointer-sized value */
 #define STK_VAR_(name, val) \
