@@ -16,12 +16,9 @@
  *************************************/
 
 
-#define USING_DIRECT_SYSCALL/*===>*/1
-#define USING_ANTI_VM/*==========>*/1
-#define USING_ANTI_DEBUG/*=======>*/1
-#define USING_ERASE_PE_HEADERS/*=>*/1
-
-
+#define USING_ANTI_VM/*==========>*/0
+#define USING_ANTI_DEBUG/*=======>*/0
+#define USING_ERASE_PE_HEADERS/*=>*/0
 
 
 /************************************
@@ -62,8 +59,6 @@
 #endif
 
 
-
-
 /********************
  *     INCLUDES     *
  ********************/
@@ -73,19 +68,17 @@
 #include <ntstatus.h> // NT status codes
 
 
-
-
 /******************************
- *     BASIC-DECLARATIONS     *
+ *     BASIC DECLARATIONS     *
  ******************************/
 
 
 typedef struct {
-    UINT64 Magic;
-    UINT32 OverlaySize;
-    UINT32 Checksum;
-    UINT32 PayloadSize;
-    UINT32 KeySize;
+    UINT64 Magic;       // Overlay magic signature
+    UINT32 OverlaySize; // Total overlay size (header + key + payload)
+    UINT32 Checksum;    // FNV-1a checksum of unpacked payload
+    UINT32 PayloadSize; // Unpacked payload size
+    UINT32 KeySize;     // Encryption key size
 } PELDR_OVERLAY_HEADER;
 
 #define PELDR_OVERLAY_MAGIC 0x0072646C00657000ULL // "\0pe\0ldr\0" (LE)
@@ -105,8 +98,8 @@ typedef struct {
 #define L1_CACHE_LINE_SIZE 64     // L1 cache line size (on x86_64)
 #define MEM_PAGE_SIZE      0x1000 // Standard memory page size
 
-#define MAX_PATH_LEN 1024 // Maximum length of a full file path
-#define MAX_NAME_LEN 128  // Maximum length of a module name
+#define MAX_PATH_LEN 512 // Maximum length of a full file path
+#define MAX_NAME_LEN 128 // Maximum length of a module name
 
 #define NT_CUR_THREAD  ((HANDLE)((LONG_PTR)-2)) // Current thread pseudo-handle
 #define NT_CUR_PROCESS ((HANDLE)((LONG_PTR)-1)) // Current process pseudo-handle
@@ -147,8 +140,6 @@ typedef struct {
 #endif /* USING_ANTI_DEBUG */
 
 
-
-
 /*****************************
  *     ALIASES & HELPERS     *
  *****************************/
@@ -176,10 +167,6 @@ typedef struct {
     static inline DEC_ATTR(always_inline) type
 
 
-/* Calculate static array element count */
-#define ARRAY_SIZE(arr) \
-    (sizeof(arr) / sizeof(*(arr)))
-
 /* Stack buffer alignment helper */
 #define DEC_ALIGN_BUF \
     DEC_ATTR(aligned(ALIGN_STACK_SIZE))
@@ -196,6 +183,21 @@ typedef struct {
     type *restrict
 
 
+/* Extract a struct field in compile-time contexts */
+#define EXTRACT_STRUCT(type, field) \
+    (((type*)0)->field)
+
+
+/* Calculate static array element count
+   (fails to compile on pointers) */
+#define ARRAY_SIZE(arr) (                                       \
+    (sizeof(arr) / sizeof((arr)[0])) +                          \
+                                                                \
+    sizeof(struct {INT8 : -(!!BUILTIN_FUNC(types_compatible_p)( \
+        typeof(arr), typeof(&(arr)[0])));                       \
+    })                                                          \
+)
+
 
 /* Safe integer minimum and maximum value helpers */
 
@@ -205,7 +207,6 @@ typedef struct {
                                        \
     (ivA__ sign ivB__)? ivA__ : ivB__; \
 })
-
 
 #define MIN(a, b) INTEGER_CMP_(<, a, b)
 #define MAX(a, b) INTEGER_CMP_(>, a, b)
@@ -224,8 +225,8 @@ typedef struct {
 
 /* Branch prediction hints for compiler optimization */
 
-#define UNLIKELY_(x) ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 0)) // Cold path
-#define LIKELY_(x)   ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), 1)) // Hot path
+#define UNLIKELY_(x) ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), FALSE)) // Cold path
+#define LIKELY_(x)   ((BOOLEAN)BUILTIN_FUNC(expect)(!!(x), TRUE )) // Hot path
 
 
 /* Check for NTSTATUS failure */
@@ -238,6 +239,10 @@ typedef struct {
 #define IF_LIKE(expr)     if (LIKELY_(expr))
 #define IF_UNLIKE(expr)   if (UNLIKELY_(expr))
 #define IF_NTFAIL(status) if (NT_FAIL(status))
+
+/* Branch if data directory RVA is zero */
+#define IFNO_DATA_DIR(pDir) \
+    IF_UNLIKE ((pDir)->VirtualAddress == 0)
 
 
 /* Optimized loop control macros */
@@ -259,8 +264,6 @@ typedef struct {
     .SecurityDescriptor       = NULL,                      \
     .SecurityQualityOfService = NULL                       \
 }
-
-
 
 
 /*********************
@@ -294,17 +297,33 @@ typedef struct {
 
 /* Convert RVA to typed pointer */
 #define RVA(type, base, addr) \
-    ((type)((PBYTE)(base) + (ULONG_PTR)(addr)))
+    ((type)((ULONG_PTR)(base) + (ULONG_PTR)(addr)))
 
 
 /* Extract e_lfanew from DOS header */
 #define DOS_LFANEW(base) \
     (((PIMAGE_DOS_HEADER)(base))->e_lfanew)
 
+/* Resolve enclosing struct pointer from a field address */
+#define MN_CONTAINING_RECORD(addr, type, field) \
+    ((type*)((ULONG_PTR)(addr) - (ULONG_PTR)(&EXTRACT_STRUCT(type, field))))
 
-/* Number of relocation entries in a block */
-#define RELOC_ENTRY_COUNT(rel) \
-    (((rel)->SizeOfBlock - sizeof(*(rel))) / sizeof(WORD))
+/* Pointer to first section header after optional header */
+#define MN_IMAGE_FIRST_SECTION(hdrNt) RVA(   \
+    PIMAGE_SECTION_HEADER,                   \
+    &(hdrNt)->OptionalHeader,                \
+    (hdrNt)->FileHeader.SizeOfOptionalHeader \
+)
+
+
+/* Check if base relocations are stripped from the PE image */
+#define IMAGE_NO_RELOC(hdrFl) \
+    (!!((hdrFl)->Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
+
+/* Check if the PE image is a DLL */
+#define IMAGE_IS_DLL(hdrFl) \
+    (!!((hdrFl)->Characteristics & IMAGE_FILE_DLL))
+
 
 /* True if relocation entry requests
    64-bit absolute fixup */
@@ -320,15 +339,6 @@ typedef struct {
    from Characteristics (bits 29–31) */
 #define SEC_PROT_IDX(attr) \
     (((attr) & SEC_PROT_MASK) >> 29)
-
-
-/* Check if base relocations are stripped from the PE image */
-#define IMAGE_NO_RELOC(hdrFl) \
-    (!!((hdrFl)->Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
-
-/* Check if the PE image is a DLL */
-#define IMAGE_IS_DLL(hdrFl) \
-    (!!((hdrFl)->Characteristics & IMAGE_FILE_DLL))
 
 
 
@@ -406,8 +416,6 @@ typedef BOOL (WINAPI *DllMain_t)(
 #endif /* USING_ANTI_VM, USING_ANTI_DEBUG */
 
 
-
-
 /*******************************
  *     ANTI-VM DEFINITIONS     *
  *******************************/
@@ -418,7 +426,6 @@ typedef BOOL (WINAPI *DllMain_t)(
 
 /* PCI vendor ID scan via registry enumeration */
 #define AVM_STAGE_PCIVEN 2
-
 
 
 /* Stage: CPUID definitions */
@@ -438,7 +445,6 @@ typedef BOOL (WINAPI *DllMain_t)(
                                                             \
     cpHV__;                                                 \
 })
-
 
 
 /* Stage: PCIVEN definitions */
@@ -468,12 +474,10 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #define PCI_REG_CHARS_PATH_LEN 51 // Length excluding null-terminator (WCHARs)
 
 
-/* Minimum byte size of
-   a PCI vendor ID substring L"VEN_XXXX&" */
+/* Minimum byte size of a PCI vendor ID substring L"VEN_XXXX&" */
 #define PCI_ID_MIN_SZ 18
 
-/* WCHAR offset to the vendor ID part
-   (skips L"VEN_" = 4 WCHARs) */
+/* WCHAR offset to the vendor ID part (skips L"VEN_" = 4 WCHARs) */
 #define PCI_SIG_OFFSET_CHARS 4
 
 
@@ -498,8 +502,6 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #endif /* USING_ANTI_VM */
 
 
-
-
 /**********************************
  *     ANTI-DEBUG DEFINITIONS     *
  **********************************/
@@ -517,8 +519,6 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #endif /* USING_ANTI_DEBUG */
 
 
-
-
 /***********************************
  *     NTDLL PARSING CONSTANTS     *
  ***********************************/
@@ -529,8 +529,6 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 
 /* Little-endian UINT64 (WCHAR) for L"ntdl" */
 #define NTDLL_NAME_HASH 0x006C00640074006EULL
-
-
 
 
 /*********************************************
@@ -554,47 +552,26 @@ L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Enum\\PCI" */
 #define HASH_NtProtectVirtualMemory    0xD4210E8CU
 #define HASH_NtFreeVirtualMemory       0x80EF4D11U
 
-#if (USING_ANTI_VM)
-#define HASH_NtOpenKey                 0x7F770326U
-#define HASH_NtEnumerateKey            0xCE8F062AU
-#endif /* USING_ANTI_VM */
+#define HASH_NtQueryInformationProcess 0x4AAEEB8CU
 
 #define HASH_NtOpenFile                0x77F8F075U
 #define HASH_NtReadFile                0x8ED84F11U
 #define HASH_NtQueryInformationFile    0xDE09D22FU
 
-#define HASH_NtQueryInformationProcess 0x4AAEEB8CU
+#if (USING_ANTI_VM)
+#define HASH_NtOpenKey                 0x7F770326U
+#define HASH_NtEnumerateKey            0xCE8F062AU
+#endif /* USING_ANTI_VM */
 
 #define HASH_RtlAddFunctionTable       0x2BB97A56U
 #define HASH_LdrLoadDll                0x2140CC9DU
 #define HASH_LdrGetProcedureAddress    0xD39545C6U
 
 
-
-/* Export-name prefetch lookahead */
-#define NT_PFUNC_PREFETCH_AHEAD 4
-
-/* NTDLL function table for API hashing (SoA) */
-typedef struct {
-    const BYTE        Size;
-    CONST_PTR(UINT32) Hash;
-    PVOID *const     *Func;
-} NT_PFUNC_TABLE;
-
-
-
-
 /**********************************
  *     INTERNAL NT STRUCTURES     *
  **********************************/
 
-
-typedef struct {
-    ULONG      Reserved1; // Length
-    BOOLEAN    Reserved2; // Initialized
-    HANDLE     Reserved3; // SsHandle
-    LIST_ENTRY InLoadOrderModuleList;
-} MN_PEB_LDR_DATA, *PMN_PEB_LDR_DATA;
 
 typedef struct {
     LIST_ENTRY     InLoadOrderLinks;
@@ -607,6 +584,12 @@ typedef struct {
     UNICODE_STRING BaseDllName;
 } MN_LDR_DATA_TABLE_ENTRY, *PMN_LDR_DATA_TABLE_ENTRY;
 
+typedef struct {
+    ULONG      Reserved1; // Length
+    BOOLEAN    Reserved2; // Initialized
+    HANDLE     Reserved3; // SsHandle
+    LIST_ENTRY InLoadOrderModuleList;
+} MN_PEB_LDR_DATA, *PMN_PEB_LDR_DATA;
 
 typedef struct {
     BOOLEAN          Reserved1[2]; // InheritedAddressSpace, ReadImageFileExecOptions
@@ -627,11 +610,9 @@ typedef struct {
 } MN_KEY_BASIC_INFORMATION, *PMN_KEY_BASIC_INFORMATION;
 
 typedef enum {
-    KeyBasicInformation
+    MN_KeyBasicInformation
 } MN_KEY_INFORMATION_CLASS;
 #endif /* USING_ANTI_VM */
-
-
 
 
 /*************************************
@@ -643,10 +624,12 @@ typedef NTSTATUS (NTAPI *NtTerminateThread_t)(
     HANDLE   ThreadHandle,
     NTSTATUS ExitStatus
 );
+#define SysNtTerminateThread NT_TABSLOT_API_(NtTerminateThread)
 
 typedef NTSTATUS (NTAPI *NtClose_t)(
     HANDLE Handle
 );
+#define SysNtClose NT_TABSLOT_API_(NtClose)
 
 
 typedef NTSTATUS (NTAPI *NtAllocateVirtualMemory_t)(
@@ -657,6 +640,7 @@ typedef NTSTATUS (NTAPI *NtAllocateVirtualMemory_t)(
     ULONG     AllocationType,
     ULONG     PageProtection
 );
+#define SysNtAllocateVirtualMemory NT_TABSLOT_API_(NtAllocateVirtualMemory)
 
 typedef NTSTATUS (NTAPI *NtProtectVirtualMemory_t)(
     HANDLE  ProcessHandle,
@@ -665,6 +649,7 @@ typedef NTSTATUS (NTAPI *NtProtectVirtualMemory_t)(
     ULONG   NewProtection,
     PULONG  OldProtection
 );
+#define SysNtProtectVirtualMemory NT_TABSLOT_API_(NtProtectVirtualMemory)
 
 typedef NTSTATUS (NTAPI *NtFreeVirtualMemory_t)(
     HANDLE  ProcessHandle,
@@ -672,24 +657,17 @@ typedef NTSTATUS (NTAPI *NtFreeVirtualMemory_t)(
     PSIZE_T RegionSize,
     ULONG   FreeType
 );
+#define SysNtFreeVirtualMemory NT_TABSLOT_API_(NtFreeVirtualMemory)
 
 
-#if (USING_ANTI_VM)
-typedef NTSTATUS (NTAPI *NtOpenKey_t)(
-    PHANDLE            KeyHandle,
-    ACCESS_MASK        DesiredAccess,
-    POBJECT_ATTRIBUTES ObjectAttributes
+typedef NTSTATUS (NTAPI *NtQueryInformationProcess_t)(
+    HANDLE           ProcessHandle,
+    PROCESSINFOCLASS ProcessInformationClass,
+    PVOID            ProcessInformation,
+    ULONG            ProcessInformationLength,
+    PULONG           ReturnLength
 );
-
-typedef NTSTATUS (NTAPI *NtEnumerateKey_t)(
-    HANDLE                   KeyHandle,
-    ULONG                    Index,
-    MN_KEY_INFORMATION_CLASS KeyInformationClass,
-    PVOID                    KeyInformation,
-    ULONG                    Length,
-    PULONG                   ResultLength
-);
-#endif /* USING_ANTI_VM */
+#define SysNtQueryInformationProcess NT_TABSLOT_API_(NtQueryInformationProcess)
 
 
 typedef NTSTATUS (NTAPI *NtOpenFile_t)(
@@ -700,6 +678,7 @@ typedef NTSTATUS (NTAPI *NtOpenFile_t)(
     ULONG                    ShareAccess,
     ULONG                    OpenOptions
 );
+#define SysNtOpenFile NT_TABSLOT_API_(NtOpenFile)
 
 typedef NTSTATUS (NTAPI *NtReadFile_t)(
     HANDLE           FileHandle,
@@ -712,6 +691,7 @@ typedef NTSTATUS (NTAPI *NtReadFile_t)(
     PLARGE_INTEGER   ByteOffset,
     PULONG           Key
 );
+#define SysNtReadFile NT_TABSLOT_API_(NtReadFile)
 
 typedef NTSTATUS (NTAPI *NtQueryInformationFile_t)(
     HANDLE                 FileHandle,
@@ -720,15 +700,27 @@ typedef NTSTATUS (NTAPI *NtQueryInformationFile_t)(
     ULONG                  Length,
     FILE_INFORMATION_CLASS FileInformationClass
 );
+#define SysNtQueryInformationFile NT_TABSLOT_API_(NtQueryInformationFile)
 
 
-typedef NTSTATUS (NTAPI *NtQueryInformationProcess_t)(
-    HANDLE           ProcessHandle,
-    PROCESSINFOCLASS ProcessInformationClass,
-    PVOID            ProcessInformation,
-    ULONG            ProcessInformationLength,
-    PULONG           ReturnLength
+#if (USING_ANTI_VM)
+typedef NTSTATUS (NTAPI *NtOpenKey_t)(
+    PHANDLE            KeyHandle,
+    ACCESS_MASK        DesiredAccess,
+    POBJECT_ATTRIBUTES ObjectAttributes
 );
+#define SysNtOpenKey NT_TABSLOT_API_(NtOpenKey)
+
+typedef NTSTATUS (NTAPI *NtEnumerateKey_t)(
+    HANDLE                   KeyHandle,
+    ULONG                    Index,
+    MN_KEY_INFORMATION_CLASS KeyInformationClass,
+    PVOID                    KeyInformation,
+    ULONG                    Length,
+    PULONG                   ResultLength
+);
+#define SysNtEnumerateKey NT_TABSLOT_API_(NtEnumerateKey)
+#endif /* USING_ANTI_VM */
 
 
 /* RtlAddFunctionTable, LdrLoadDll, LdrGetProcedureAddress:
@@ -739,6 +731,7 @@ typedef BOOLEAN (NTAPI *RtlAddFunctionTable_t)(
     ULONG             EntryCount,
     ULONG64           BaseAddress
 );
+#define UserRtlAddFunctionTable NT_TABSLOT_API_(RtlAddFunctionTable)
 
 typedef NTSTATUS (NTAPI *LdrLoadDll_t)(
     PCWSTR           DllPath,
@@ -746,6 +739,7 @@ typedef NTSTATUS (NTAPI *LdrLoadDll_t)(
     PCUNICODE_STRING DllName,
     PVOID           *DllHandle
 );
+#define UserLdrLoadDll NT_TABSLOT_API_(LdrLoadDll)
 
 typedef NTSTATUS (NTAPI *LdrGetProcedureAddress_t)(
     PVOID         DllHandle,
@@ -753,200 +747,75 @@ typedef NTSTATUS (NTAPI *LdrGetProcedureAddress_t)(
     ULONG         ProcedureNumber,
     PVOID        *ProcedureAddress
 );
-
-
+#define UserLdrGetProcedureAddress NT_TABSLOT_API_(LdrGetProcedureAddress)
 
 
 /************************************
- *     SYSTEM CALL DECLARATIONS     *
+ *     NTDLL BASIC DECLARATIONS     *
  ************************************/
-#if (USING_DIRECT_SYSCALL)
-
-/* ========== CONSTANTS ========== */
-
-/* Invalid System Service Number */
-#define SSN_INVALID ((DWORD)-1)
-
-/* Canonical Nt* stub prolog: 4C 8B D1 B8
-   (mov r10, rcx ; mov eax, imm32)
-   Packed as Little-endian (only x86_64 Windows ntdll) */
-#define NTDLL_SYSCALL_STUB_PROLOG ((UINT32)0xB8D18B4C)
 
 
-/* ========== HELPERS ========== */
+#if (USING_ANTI_VM)
+    #define NT_LIST_FUNC_VM_(X)                \
+        X(NtOpenKey,      HASH_NtOpenKey     ) \
+        X(NtEnumerateKey, HASH_NtEnumerateKey)
+#else
+    #define NT_LIST_FUNC_VM_(X)
+#endif /* USING_ANTI_VM */
 
-/* Pin variable to a specific register */
-#define REG_VAR_(type, reg, val) \
-    register type reg asm(#reg) = (type)(val)
+#define NT_LIST_FUNC_SYSCALL_(X)                                 \
+    X(NtTerminateThread,         HASH_NtTerminateThread        ) \
+    X(NtClose,                   HASH_NtClose                  ) \
+                                                                 \
+    X(NtAllocateVirtualMemory,   HASH_NtAllocateVirtualMemory  ) \
+    X(NtProtectVirtualMemory,    HASH_NtProtectVirtualMemory   ) \
+    X(NtFreeVirtualMemory,       HASH_NtFreeVirtualMemory      ) \
+                                                                 \
+    X(NtQueryInformationProcess, HASH_NtQueryInformationProcess) \
+                                                                 \
+    X(NtOpenFile,                HASH_NtOpenFile               ) \
+    X(NtReadFile,                HASH_NtReadFile               ) \
+    X(NtQueryInformationFile,    HASH_NtQueryInformationFile   ) \
+                                                                 \
+    NT_LIST_FUNC_VM_(X)                                          \
 
-/* Materialize stack argument as pointer-sized value */
-#define STK_VAR_(name, val) \
-    ULONG_PTR name = (ULONG_PTR)(val)
-
-/* Store asm input operand into stack frame at offset */
-#define STK_STORE_(var, offset) \
-    "movq %["#var"], "#offset"(%%rsp)\n\t"
-
-
-/* ========== STUB ========== */
-
-#define SYSCALL64_STUB_(number, prolog, epilog, ...) ({ \
-    REG_VAR_(DWORD, eax, number);                       \
-                                                        \
-    DEC_ASM (                                           \
-        prolog                                          \
-        "syscall\n\t"                                   \
-        epilog                                          \
-                                                        \
-        : "+a"(eax)                                     \
-        : __VA_ARGS__                                   \
-        : "memory", "cc", "rcx", "r11"                  \
-    );                                                  \
-                                                        \
-    (NTSTATUS)eax;                                      \
-})
+#define NT_LIST_FUNC_USER_(X)                              \
+    X(RtlAddFunctionTable,    HASH_RtlAddFunctionTable   ) \
+    X(LdrLoadDll,             HASH_LdrLoadDll            ) \
+    X(LdrGetProcedureAddress, HASH_LdrGetProcedureAddress)
 
 
-/* ========== ENTRY POINTS ========== */
-
-#define ENTRY_SYSCALL64_REG_(num, stk_sz, stk_tmpl, ...) \
-    SYSCALL64_STUB_(num, "", "", ##__VA_ARGS__)
-
-#define ENTRY_SYSCALL64_STK_(num, stk_sz, stk_tmpl, ...) \
-    SYSCALL64_STUB_(num,                                 \
-        "subq $"#stk_sz", %%rsp\n\t"                     \
-        stk_tmpl,                                        \
-        "addq $"#stk_sz", %%rsp\n\t",                    \
-    ##__VA_ARGS__)
+/* Master NTDLL export list (X-macro): one X(name, hash)
+   expands to table fields, hash array, and pointer array */
+#define NT_LIST_FUNC_API(X)  \
+    NT_LIST_FUNC_SYSCALL_(X) \
+    NT_LIST_FUNC_USER_(X)
 
 
-/* ========== ENTRY ARGS ========== */
 
-#define SYSCALL64_ARG0_(ENT, nm, sz, tmpl, ...) \
-    ENT(nm, sz, tmpl, ##__VA_ARGS__)
-
-
-#define SYSCALL64_ARG1_(ENT, nm, sz, tmpl, a1, ...) ({           \
-    REG_VAR_(ULONG_PTR, r10, a1);                                \
-    SYSCALL64_ARG0_(ENT, nm, sz, tmpl, "r"(r10), ##__VA_ARGS__); \
-})
-
-#define SYSCALL64_ARG2_(ENT, nm, sz, tmpl, a1, a2, ...) ({           \
-    REG_VAR_(ULONG_PTR, rdx, a2);                                    \
-    SYSCALL64_ARG1_(ENT, nm, sz, tmpl, a1, "r"(rdx), ##__VA_ARGS__); \
-})
-
-#define SYSCALL64_ARG3_(ENT, nm, sz, tmpl, a1, a2, a3, ...) ({          \
-    REG_VAR_(ULONG_PTR, r8, a3);                                        \
-    SYSCALL64_ARG2_(ENT, nm, sz, tmpl, a1, a2, "r"(r8), ##__VA_ARGS__); \
-})
-
-#define SYSCALL64_ARG4_(ENT, nm, sz, tmpl, a1, a2, a3, a4, ...) ({          \
-    REG_VAR_(ULONG_PTR, r9, a4);                                            \
-    SYSCALL64_ARG3_(ENT, nm, sz, tmpl, a1, a2, a3, "r"(r9), ##__VA_ARGS__); \
-})
+/* Resolved NTDLL function pointer table */
+typedef struct {
+    #define NT_FIELD_API_FUNC_(name, _) name##_t name;
+        NT_LIST_FUNC_API(NT_FIELD_API_FUNC_)
+    #undef NT_FIELD_API_FUNC_
+} NT_API_TABLE;
 
 
-#define SYSCALL64_ARG5_(ENT, nm, sz, tmpl, a1, a2, a3, a4, a5, ...) ({ \
-    STK_VAR_(stk5, a5);                                                \
-    SYSCALL64_ARG4_(ENT, nm, sz, STK_STORE_(stk5, 0x28) tmpl,          \
-        a1, a2, a3, a4, [stk5]"r"(stk5), ##__VA_ARGS__);               \
-})
+/* NTDLL function table for API hashing (SoA) */
+typedef struct {
+    CONST_PTR(UINT32) Hash;
+    PVOID *const     *Func;
+} NT_PFUNC_TABLE;
 
-#define SYSCALL64_ARG6_(ENT, nm, sz, tmpl, a1, a2, a3, a4, a5, a6, ...) ({ \
-    STK_VAR_(stk6, a6);                                                    \
-    SYSCALL64_ARG5_(ENT, nm, sz, STK_STORE_(stk6, 0x30) tmpl,              \
-        a1, a2, a3, a4, a5, [stk6]"r"(stk6), ##__VA_ARGS__);               \
-})
-
-#define SYSCALL64_ARG7_(ENT, nm, sz, tmpl, a1, a2, a3, a4, a5, a6, a7, ...) ({ \
-    STK_VAR_(stk7, a7);                                                        \
-    SYSCALL64_ARG6_(ENT, nm, sz, STK_STORE_(stk7, 0x38) tmpl,                  \
-        a1, a2, a3, a4, a5, a6, [stk7]"r"(stk7), ##__VA_ARGS__);               \
-})
-
-#define SYSCALL64_ARG8_(ENT, nm, sz, tmpl, a1, a2, a3, a4, a5, a6, a7, a8, ...) ({ \
-    STK_VAR_(stk8, a8);                                                            \
-    SYSCALL64_ARG7_(ENT, nm, sz, STK_STORE_(stk8, 0x40) tmpl,                      \
-        a1, a2, a3, a4, a5, a6, a7, [stk8]"r"(stk8), ##__VA_ARGS__);               \
-})
-
-#define SYSCALL64_ARG9_(ENT, nm, sz, tmpl, a1, a2, a3, a4, a5, a6, a7, a8, a9, ...) ({ \
-    STK_VAR_(stk9, a9);                                                                \
-    SYSCALL64_ARG8_(ENT, nm, sz, STK_STORE_(stk9, 0x48) tmpl,                          \
-        a1, a2, a3, a4, a5, a6, a7, a8, [stk9]"r"(stk9), ##__VA_ARGS__);               \
-})
+#define NT_PFUNC_PREFETCH_AHEAD 4 // Export-name prefetch lookahead
 
 
-/* ========== WRAPPERS ========== */
 
-#define WRAP_SYSCALL64_(ENT, ARGN, nm, sz, ...) \
-    SYSCALL64_##ARGN##_(ENT, nm, sz, "", ##__VA_ARGS__)
+/* Global NTDLL dispatch table instance */
+static NT_API_TABLE g_NtTabApi__;
 
-
-#define WRAP_SYSCALL64_REG_(ARGN, nm, ...) \
-    WRAP_SYSCALL64_(ENTRY_SYSCALL64_REG_, ARGN, nm, 0, ##__VA_ARGS__)
-
-#define WRAP_SYSCALL64_STK_(ARGN, nm, sz, ...) \
-    WRAP_SYSCALL64_(ENTRY_SYSCALL64_STK_, ARGN, nm, sz, ##__VA_ARGS__)
-
-
-/* ========== PUBLIC ARGS ========== */
-
-#define REG_SYSCALL64_ARG0_(nm, ...) \
-    WRAP_SYSCALL64_REG_(ARG0, nm, ##__VA_ARGS__)
-
-#define REG_SYSCALL64_ARG1_(nm, a1, ...) \
-    WRAP_SYSCALL64_REG_(ARG1, nm, a1, ##__VA_ARGS__)
-
-#define REG_SYSCALL64_ARG2_(nm, a1, a2, ...) \
-    WRAP_SYSCALL64_REG_(ARG2, nm, a1, a2, ##__VA_ARGS__)
-
-#define REG_SYSCALL64_ARG3_(nm, a1, a2, a3, ...) \
-    WRAP_SYSCALL64_REG_(ARG3, nm, a1, a2, a3, ##__VA_ARGS__)
-
-#define REG_SYSCALL64_ARG4_(nm, a1, a2, a3, a4, ...) \
-    WRAP_SYSCALL64_REG_(ARG4, nm, a1, a2, a3, a4, ##__VA_ARGS__)
-
-
-#define STK_SYSCALL64_ARG5_(nm, a1, a2, a3, a4, a5, ...) \
-    WRAP_SYSCALL64_STK_(ARG5, nm, 0x30, a1, a2, a3, a4, a5, ##__VA_ARGS__)
-
-#define STK_SYSCALL64_ARG6_(nm, a1, a2, a3, a4, a5, a6, ...) \
-    WRAP_SYSCALL64_STK_(ARG6, nm, 0x40, a1, a2, a3, a4, a5, a6, ##__VA_ARGS__)
-
-#define STK_SYSCALL64_ARG7_(nm, a1, a2, a3, a4, a5, a6, a7, ...) \
-    WRAP_SYSCALL64_STK_(ARG7, nm, 0x40, a1, a2, a3, a4, a5, a6, a7, ##__VA_ARGS__)
-
-#define STK_SYSCALL64_ARG8_(nm, a1, a2, a3, a4, a5, a6, a7, a8, ...) \
-    WRAP_SYSCALL64_STK_(ARG8, nm, 0x50, a1, a2, a3, a4, a5, a6, a7, a8, ##__VA_ARGS__)
-
-#define STK_SYSCALL64_ARG9_(nm, a1, a2, a3, a4, a5, a6, a7, a8, a9, ...) \
-    WRAP_SYSCALL64_STK_(ARG9, nm, 0x50, a1, a2, a3, a4, a5, a6, a7, a8, a9, ##__VA_ARGS__)
-
-
-/* ========== DISPATCHER ========== */
-
-#define SYSCALL64_ARGS_SELECTOR_(_0, _1, _2, _3, _4, _5, \
-                                 _6, _7, _8, _9, _10, N, ...) N
-
-#define SYSCALL64_ARGS_LIMIT_(...) \
-    ASSERT_(0, "The number of syscall arguments exceeded the permitted limit.")
-
-
-/* ========== OUTPUT FUNCTION ========== */
-
-#define syscall(num, ...) SYSCALL64_ARGS_SELECTOR_(                \
-    _, ##__VA_ARGS__, SYSCALL64_ARGS_LIMIT_,                       \
-                                                                   \
-    STK_SYSCALL64_ARG9_, STK_SYSCALL64_ARG8_, STK_SYSCALL64_ARG7_, \
-    STK_SYSCALL64_ARG6_, STK_SYSCALL64_ARG5_,                      \
-                                                                   \
-    REG_SYSCALL64_ARG4_, REG_SYSCALL64_ARG3_, REG_SYSCALL64_ARG2_, \
-    REG_SYSCALL64_ARG1_, REG_SYSCALL64_ARG0_                       \
-)(num, ##__VA_ARGS__)
-
-#endif /* USING_DIRECT_SYSCALL */
+/* Resolved NTDLL slot accessor in the dispatch table */
+#define NT_TABSLOT_API_(name) g_NtTabApi__.name
 
 
 #endif /* PELDR_X86_64_H */
